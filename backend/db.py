@@ -147,6 +147,15 @@ CREATE TABLE IF NOT EXISTS resource_locks(
   reason TEXT NOT NULL,
   created_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS lock_contention(
+  id INTEGER PRIMARY KEY,
+  resource_key TEXT NOT NULL,
+  winner_holder TEXT NOT NULL,
+  loser_holder TEXT NOT NULL,
+  action TEXT NOT NULL,
+  reject_code TEXT NOT NULL,
+  created_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS audit_logs(
   id INTEGER PRIMARY KEY,
   code TEXT UNIQUE NOT NULL,
@@ -338,6 +347,16 @@ def seed(conn: sqlite3.Connection) -> None:
                 _t(row.get("created_at", anchor)),
             ),
         )
+    # voteseal-08：种子内 frozen 议事会补「冻结议事会互斥」键，状态与互锁仓证同源
+    for frozen in conn.execute("SELECT id, code FROM councils WHERE status='frozen'").fetchall():
+        key = f"freeze:council:{frozen['id']}"
+        if not conn.execute(
+            "SELECT 1 FROM resource_locks WHERE resource_key=?", (key,)
+        ).fetchone():
+            conn.execute(
+                "INSERT INTO resource_locks(resource_key,holder,reason,created_at) VALUES(?,?,?,?)",
+                (key, "seed", "freeze-council-backfill", now),
+            )
     conn.commit()
 
 

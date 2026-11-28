@@ -87,6 +87,8 @@ def council_matrix(council_id: int, user=Depends(current_user)):
                     "proposal_id": prop["id"],
                     "code": prop["code"],
                     "status": prop["status"],
+                    "council_status": council["status"],
+                    "publishable": prop["status"] == "draft" and council["status"] == "active",
                     "yes_power": prop["yes_power"],
                     "no_power": prop["no_power"],
                     "abstain_power": prop["abstain_power"],
@@ -98,6 +100,7 @@ def council_matrix(council_id: int, user=Depends(current_user)):
         return {
             "council_id": council_id,
             "council_code": council["code"],
+            "council_status": council["status"],
             "quorum_bps": council["quorum_bps"],
             "pass_bps": council["pass_bps"],
             "items": out,

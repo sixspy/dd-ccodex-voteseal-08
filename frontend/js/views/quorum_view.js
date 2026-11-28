@@ -57,11 +57,16 @@ window.VSQuorum = {
       </div>
       <button class="btn" @click="loadMatrix">刷新矩阵</button>
       <div class="table-wrap" v-if="matrix" style="margin-top:0.75rem">
+        <p>议事会态
+          <span class="tag" :class="matrix.council_status==='active'?'ok':'warn'">{{ matrix.council_status }}</span>
+        </p>
         <table>
-          <thead><tr><th>提案</th><th>状态</th><th>赞成</th><th>反对</th><th>弃权</th><th>总算力</th><th>法定</th><th>通过</th></tr></thead>
+          <thead><tr><th>提案</th><th>状态</th><th>议事会态</th><th>可公示</th><th>赞成</th><th>反对</th><th>弃权</th><th>总算力</th><th>法定</th><th>通过</th></tr></thead>
           <tbody>
             <tr v-for="x in matrix.items" :key="x.proposal_id">
               <td>{{ x.code }}</td><td>{{ x.status }}</td>
+              <td><span class="tag" :class="x.council_status==='active'?'ok':'warn'">{{ x.council_status }}</span></td>
+              <td><span class="tag" :class="x.publishable?'ok':'warn'">{{ x.publishable ? '是' : '否' }}</span></td>
               <td>{{ x.yes_power }}</td><td>{{ x.no_power }}</td><td>{{ x.abstain_power }}</td><td>{{ x.total_power }}</td>
               <td>{{ x.quorum_reached ? '是' : '否' }}</td>
               <td>{{ x.would_pass ? '是' : '否' }}</td>

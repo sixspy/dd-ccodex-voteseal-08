@@ -55,6 +55,8 @@ window.VSApi = (function () {
     veto: (body) => req("/api/veto", { method: "POST", body: JSON.stringify(body) }),
     timeline: () => req("/api/history/timeline"),
     audit: () => req("/api/audit"),
+    locks: () => req("/api/locks"),
+    lockContention: (prefix) => req("/api/locks/contention?resource_key_prefix=" + encodeURIComponent(prefix || "")),
     stubs: () => req("/api/stubs"),
     stubL1: () => req("/api/stubs/l1_rpc/call", { method: "POST", body: "{}" }),
     stubOracle: () => req("/api/stubs/snapshot_oracle/pull", { method: "POST", body: "{}" }),

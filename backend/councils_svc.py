@@ -6,6 +6,13 @@ from pydantic import BaseModel, Field
 
 from auth import current_user, require_roles
 from db import audit, connect, row_to_dict, rows_to_list
+from locks import (
+    FROZEN_COUNCIL_REJECT_CODE,
+    freeze_mutex_key,
+    record_contention,
+    release,
+    try_acquire,
+)
 from policies import assert_council_active
 
 router = APIRouter(prefix="/api/councils", tags=["councils"])
@@ -62,22 +69,82 @@ def create_council(body: CouncilIn, user=Depends(require_roles("admin"))):
 
 @router.post("/{council_id}/freeze")
 def freeze_council(council_id: int, user=Depends(require_roles("admin", "guardian"))):
+    """冻结议事会：抢「冻结议事会互斥」键，councils 状态与 resource_locks 跨表同事务双写。"""
+    key = freeze_mutex_key(council_id)
     with connect() as conn:
         row = conn.execute("SELECT * FROM councils WHERE id=?", (council_id,)).fetchone()
-        assert_council_active(row)
-        conn.execute("UPDATE councils SET status='frozen' WHERE id=?", (council_id,))
-        audit(conn, user["username"], "council.freeze", row["code"], "冻结议事会")
-        conn.commit()
+        if not row:
+            raise HTTPException(404, "议事会不存在")
+        if row["status"] == "frozen":
+            # 幂等：已冻结且互斥键在册即原样返回；键缺失则补双写（夹具冷启动口径）
+            held = conn.execute(
+                "SELECT 1 FROM resource_locks WHERE resource_key=?", (key,)
+            ).fetchone()
+            if held:
+                return row_to_dict(row)
+        if not try_acquire(conn, key, user["username"], "freeze-council"):
+            holder_row = conn.execute(
+                "SELECT holder FROM resource_locks WHERE resource_key=?", (key,)
+            ).fetchone()
+            holder = holder_row["holder"]
+            record_contention(
+                conn, key, holder, user["username"], "council.freeze",
+                "FREEZE_CONTENTION",
+            )
+            audit(conn, user["username"], "council.freeze.blocked", row["code"], key)
+            conn.commit()
+            raise HTTPException(409, f"议事会互斥争用中：{holder}")
+        try:
+            # 持键后复查，仓证同源：状态判定与写口共用同一连接同事务视图
+            row = conn.execute("SELECT * FROM councils WHERE id=?", (council_id,)).fetchone()
+            assert_council_active(row)
+            # 终态口径「冻结会正式零提案」：任何未取消 draft（含并发创建写口刚落的
+            # 争用产物）都阻冻；draft 是可公示正式提案而非影子草案，须先取消再冻。
+            fresh_draft = conn.execute(
+                "SELECT code FROM proposals "
+                "WHERE council_id=? AND status='draft' ORDER BY id DESC LIMIT 1",
+                (council_id,),
+            ).fetchone()
+            if fresh_draft:
+                record_contention(
+                    conn, key, user["username"], "proposal-create", "council.freeze",
+                    FROZEN_COUNCIL_REJECT_CODE,
+                )
+                audit(
+                    conn, user["username"], "council.freeze.blocked", row["code"],
+                    f"draft={fresh_draft['code']}",
+                )
+                conn.commit()
+                raise HTTPException(
+                    409,
+                    detail={
+                        "message": "议事会存在未取消正式提案，冻结互斥拒冻；请先取消提案再冻结",
+                        "reject_code": FROZEN_COUNCIL_REJECT_CODE,
+                        "council_status": "active",
+                        "council_id": council_id,
+                    },
+                )
+            conn.execute("UPDATE councils SET status='frozen' WHERE id=?", (council_id,))
+            audit(conn, user["username"], "council.freeze", row["code"], "冻结议事会")
+            conn.commit()
+        except Exception:
+            release(conn, key, user["username"])
+            conn.commit()
+            raise
+        # 冻结态持续持键：不释放，作为 frozen 与提案写口的互锁仓证
         return row_to_dict(conn.execute("SELECT * FROM councils WHERE id=?", (council_id,)).fetchone())
 
 
 @router.post("/{council_id}/activate")
 def activate_council(council_id: int, user=Depends(require_roles("admin"))):
+    """激活：同事务恢复 active 并释放互斥键，恢复「激活后才可建」口径。"""
+    key = freeze_mutex_key(council_id)
     with connect() as conn:
         row = conn.execute("SELECT * FROM councils WHERE id=?", (council_id,)).fetchone()
         if not row:
             raise HTTPException(404, "议事会不存在")
         conn.execute("UPDATE councils SET status='active' WHERE id=?", (council_id,))
+        release(conn, key)  # 跨表双写：councils 状态与 resource_locks 同事务
         audit(conn, user["username"], "council.activate", row["code"], "重新激活")
         conn.commit()
         return row_to_dict(conn.execute("SELECT * FROM councils WHERE id=?", (council_id,)).fetchone())
